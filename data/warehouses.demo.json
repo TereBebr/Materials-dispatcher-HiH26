@@ -1,0 +1,9 @@
+{
+  "default_warehouse": "Север",
+  "warehouses": {
+    "Север": {"CORD": 2, "ONT": 2, "ADAPTER": 1},
+    "Юг": {"CORD": 4, "ONT": 4, "ADAPTER": 3}
+  },
+  "destinations": {"R104": "Юг"},
+  "routes": [{"from": "Юг", "to": "Север", "minutes": 30}]
+}

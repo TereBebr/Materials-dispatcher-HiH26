@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Резерв материалов для монтажных заявок</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+  <script>
+    /* тема применяется до отрисовки, чтобы не мигало */
+    (function () {
+      var t = "light";
+      try { t = localStorage.getItem("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); } catch (e) {}
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip" href="#workspace">Перейти к рабочей области</a>
+  <header class="topbar">
+    <div class="wrap topbar__in">
+      <div class="brand"><img class="brand-mark" src="/favicon.svg" width="38" height="38" alt="">
+        <b>Резерв</b><span class="brand-area">Диспетчерская</span></div>
+      <div class="actions">
+        <details id="dataset-menu" class="dataset-menu" hidden><summary class="btn">Набор данных</summary>
+          <div class="menu-list">
+            <button type="button" class="btn" data-pick-file>Загрузить JSON</button>
+            <button id="btn-demo" class="btn" hidden>Загрузить demo.json</button>
+            <button id="btn-new" class="btn" hidden>Закрыть набор</button>
+          </div>
+        </details>
+        <input id="file" type="file" accept=".json,application/json" hidden>
+        <button id="btn-export" class="btn btn--primary" disabled hidden>Скачать JSON</button>
+        <button id="btn-theme" class="btn btn--icon" type="button" aria-label="Переключить тему"></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap" id="workspace" tabindex="-1">
+    <div id="error" class="alert alert--error" role="alert" hidden></div>
+    <div id="notice" class="alert alert--ok" role="status" hidden></div>
+
+    <section id="empty">
+      <div class="drop">
+      <div class="hero-art" aria-hidden="true"></div>
+      <div class="drop__copy"><p class="eyebrow"><span class="signal"></span>Рабочее место диспетчера</p>
+      <h1>Резерв<br><em>материалов</em></h1>
+      <p class="drop__desc">Распределите материалы по заявкам монтажных бригад. Проверьте остатки и доставку между складами.</p>
+      <div class="drop__actions">
+        <button type="button" data-pick-file class="btn hero-primary">Загрузить JSON</button>
+        <button id="btn-demo-2" class="btn hero-secondary">Открыть демо <span aria-hidden="true">↗</span></button>
+      </div>
+      <p class="drop__hint">Можно перетащить файл в это окно</p>
+      </div>
+      </div>
+      <div class="import-guide">
+      <details class="format">
+        <summary>Формат входного файла</summary>
+        <pre>{
+  "stock": { "CORD": 6, "ONT": 6 },
+  "requests": [
+    { "id": "R101", "priority": 2, "items": { "CORD": 2, "ONT": 3 } }
+  ]
+}</pre>
+        <ul>
+          <li><b>stock</b> — свободные остатки: код материала и целое количество, не меньше нуля.</li>
+          <li><b>priority</b> — число от 1. Чем меньше, тем раньше заявка получает материалы; при равенстве решает номер заявки.</li>
+          <li><b>items</b> — что нужно заявке: коды материалов из stock и целые количества больше нуля.</li>
+        </ul>
+      </details>
+      <a class="sample-link" href="/api/demo-file" download>Скачать пример JSON <span aria-hidden="true">↓</span></a>
+      </div>
+    </section>
+
+    <div id="app" hidden>
+      <section class="overview" aria-labelledby="overview-title">
+        <div class="overview-art" aria-hidden="true"></div>
+        <div class="overview-copy"><p class="eyebrow"><span class="signal"></span>Монтажные заявки</p>
+          <h1 id="overview-title">Обзор резервов</h1>
+          <p id="overview-meta"></p></div>
+        <div class="coverage"><div class="coverage-ring" id="coverage-ring"><strong id="coverage-value"></strong></div>
+          <span>Заявки с резервом</span></div>
+      </section>
+      <section class="stats" id="stats" aria-label="Сводка и фильтрация заявок"></section>
+      <section id="diff" class="diff" role="status" hidden></section>
+
+      <div class="grid">
+        <section class="card request-card">
+          <div class="card__head"><h2>Очередь заявок</h2><span class="counter" id="row-count"></span></div>
+            <div class="filters">
+              <select id="f-status" aria-label="Фильтр по статусу">
+                <option value="">Все статусы</option>
+                <option value="reserved">Обеспечены</option>
+                <option value="waiting">Ожидают</option>
+                <option value="cancelled">Отменены</option>
+              </select>
+              <select id="f-material" aria-label="Фильтр по материалу">
+                <option value="">Все материалы</option>
+              </select>
+              <button id="btn-reset-sort" class="btn btn--small"
+                      title="Сортировка: клик по заголовку колонки, Shift + клик добавляет вторую колонку. Эта кнопка возвращает порядок по умолчанию: ожидающие сверху.">Сбросить сортировку</button>
+            </div>
+          <div class="table-wrap">
+            <table id="requests">
+              <thead></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+
+        <div class="side">
+          <aside class="card stock-card">
+            <div class="card__head">
+              <h2>Свободные остатки</h2>
+              <button id="btn-warehouses" class="btn btn--small">Настроить склады</button>
+            </div>
+            <select id="stock-warehouse" aria-label="Остатки по складу" hidden></select>
+            <div class="stock-summary"><div><span class="muted">Свободно материалов</span><strong id="stock-available"></strong></div>
+              <div class="stock-meter" aria-hidden="true"><i></i></div></div>
+            <table id="stock">
+              <thead></thead>
+              <tbody></tbody>
+            </table>
+          </aside>
+
+          <aside class="card history-card">
+            <div class="card__head">
+              <h2>История действий</h2>
+              <button id="btn-undo" class="btn btn--small" disabled>Откатить последнюю отмену</button>
+            </div>
+            <ol id="history" class="history"></ol>
+          </aside>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <dialog id="dlg" aria-labelledby="dlg-title">
+    <div class="dlg__body">
+      <h2 id="dlg-title"></h2>
+      <div id="dlg-content"></div>
+    </div>
+    <div class="dlg__foot">
+      <button id="dlg-back" class="btn">Назад</button>
+      <button id="dlg-ok" class="btn btn--danger-solid"></button>
+    </div>
+  </dialog>
+
+  <dialog id="warehouse-editor" aria-labelledby="warehouse-title">
+    <div class="dlg__body">
+      <div class="card__head"><h2 id="warehouse-title">Настройка складов</h2>
+        <button id="wh-close" class="btn btn--small">Закрыть</button></div>
+      <div class="actions">
+        <button id="wh-import" class="btn btn--small">Загрузить настройки</button>
+        <input id="wh-file" type="file" accept=".json,application/json" hidden>
+        <button id="wh-download" class="btn btn--small">Скачать настройки</button>
+      </div>
+      <h3>Склады и материалы</h3>
+      <div class="actions">
+        <input id="wh-name" aria-label="Название склада" placeholder="Название склада">
+        <button id="wh-add" class="btn btn--small">Добавить склад</button>
+      </div>
+      <p><label>Склад по умолчанию <select id="wh-default"></select></label></p>
+      <p class="muted">Укажите количество на остальных складах. Остаток автоматически относится к складу по умолчанию.</p>
+      <div class="table-wrap"><table id="wh-quantities"></table></div>
+      <details class="wh-section"><summary>Маршруты доставки</summary>
+        <div id="wh-routes"></div>
+        <div class="actions">
+          <label>Откуда <select id="wh-from"></select></label>
+          <label>Куда <select id="wh-to"></select></label>
+          <label>Минуты <input id="wh-minutes" type="number" min="1" step="1" value="30"></label>
+          <button id="wh-add-route" class="btn btn--small">Добавить маршрут</button>
+        </div>
+      </details>
+      <details class="wh-section"><summary>Склады выдачи заявок</summary>
+        <div class="table-wrap"><table id="wh-destinations"></table></div>
+      </details>
+    </div>
+    <div class="wh-footer">
+      <div id="wh-error" class="alert alert--error" role="alert" hidden></div>
+      <button id="wh-apply" class="btn btn--primary">Применить и пересчитать</button>
+    </div>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
