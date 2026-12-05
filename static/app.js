@@ -98,9 +98,10 @@ import { initWarehouseEditor } from "./warehouse-editor.js";
     catch (e) { showError(e.message); }
   }
 
-  async function doCancel(id) {
+  async function doCancel(id, target) {
     showError("");
-    try { state = await api(`/api/requests/${encodeURIComponent(id)}/cancel`, { method: "POST" }); ui.expanded.clear(); render(); }
+    const query = target ? "?" + new URLSearchParams({ for_request: target }) : "";
+    try { state = await api(`/api/requests/${encodeURIComponent(id)}/cancel${query}`, { method: "POST" }); ui.expanded.clear(); render(); }
     catch (e) { showError(e.message); }
   }
 
@@ -133,10 +134,14 @@ import { initWarehouseEditor } from "./warehouse-editor.js";
     return `<span class="arrow-chip ${cls}">${esc(c)}: ${before[c]} → ${after[c]}</span>`;
   }).join("");
 
-  async function openPreview(id) {
+  async function openPreview(id, target) {
     showError("");
     try {
       const p = await api(`/api/requests/${encodeURIComponent(id)}/preview-cancel`);
+      if (target && !p.newly_reserved.includes(target)) {
+        showError("Расчёт изменился. Повторите поиск варианта для заявки.");
+        return;
+      }
       const released = multipleWarehouses()
         ? p.released_by_warehouse.map(s => `<div>${esc(s.from)} · ${itemText(s.items)}</div>`).join("")
         : Object.entries(p.released).map(([c, q]) => `<span class="chip">${esc(c)} × ${q}</span>`).join(" ");
@@ -146,7 +151,7 @@ import { initWarehouseEditor } from "./warehouse-editor.js";
       openDialog({
         title: `Отменить резерв ${id}?`,
         okText: "Отменить резерв",
-        onOk: () => doCancel(id),
+        onOk: () => doCancel(id, target),
         html: `
           <div class="dlg__row"><b>Освободится на складе</b>${released}</div>
           <div class="dlg__row"><b>Получат резерв</b>${p.newly_reserved.length
@@ -232,7 +237,37 @@ import { initWarehouseEditor } from "./warehouse-editor.js";
       return `<div class="why__item"><div class="why__heading"><b>${esc(x.material)}</b><strong class="why__lack">Не хватает ${x.lack} шт.</strong></div>
         <div>Нужно ${x.need} шт. · Сейчас свободно ${x.free} шт.</div>${never}</div>`;
     }).join("");
-    return `${items}<div class="why__note">Резерв создаётся только на всю заявку целиком. Заявка получит материалы, когда их освободят и до неё дойдёт очередь (приоритет, затем номер).</div>`;
+    return `<div class="option-search"><button class="btn btn--primary btn--small" data-find-option="${esc(r.id)}">Найти вариант</button>
+      <div class="option-result" aria-live="polite"></div></div>
+      ${items}<div class="why__note">Резерв создаётся только на всю заявку целиком. Заявка получит материалы, когда их освободят и до неё дойдёт очередь (приоритет, затем номер).</div>`;
+  }
+
+  async function findOption(button) {
+    const target = button.dataset.findOption;
+    const result = button.parentElement.querySelector(".option-result");
+    result.textContent = "Проверяем отмену каждого резерва…";
+    button.disabled = true;
+    try {
+      const { options } = await api(`/api/requests/${encodeURIComponent(target)}/fulfilment-options`);
+      if (!button.isConnected) return;
+      if (!options.length) {
+        result.textContent = `Ни одна одиночная отмена не обеспечит ${target} полным комплектом.`;
+        return;
+      }
+      result.innerHTML = (options.length > 1 ? `<label>Варианты отмены <select>${options.map((o, i) =>
+        `<option value="${i}">${esc(o.request)} · приоритет ${o.priority}</option>`).join("")}</select></label>` : "") +
+        '<div class="option-detail"></div>';
+      const detail = result.querySelector(".option-detail");
+      const select = result.querySelector("select");
+      function show(option) {
+        detail.innerHTML = `<strong>При отмене ${esc(option.request)} заявка ${esc(target)} получит резерв.</strong>
+          <div>Освободится: ${itemText(option.released)}. Остальные действующие резервы сохранятся.</div>
+          <button type="button" class="btn btn--small" data-cancel="${esc(option.request)}" data-for-request="${esc(target)}">Предпросмотр отмены</button>`;
+      }
+      show(options[0]);
+      if (select) select.onchange = () => show(options[Number(select.value)]);
+    } catch (e) { result.textContent = e.message; }
+    finally { button.disabled = false; }
   }
 
   function renderStats() {
@@ -404,7 +439,8 @@ import { initWarehouseEditor } from "./warehouse-editor.js";
       return;
     }
     const th = e.target.closest("[data-sort]"); if (th) return toggleSort(th.dataset.sort, e.shiftKey);
-    const c = e.target.closest("[data-cancel]"); if (c) return openPreview(c.dataset.cancel);
+    const find = e.target.closest("[data-find-option]"); if (find) return findOption(find);
+    const c = e.target.closest("[data-cancel]"); if (c) return openPreview(c.dataset.cancel, c.dataset.forRequest);
     const w = e.target.closest("[data-why]");
     if (w) {
       const id = w.dataset.why;

@@ -96,12 +96,15 @@ def warehouse_settings():
             return _err(str(e), 400)
 
 
-@app.post("/api/requests/<rid>/cancel")
+@app.post("/api/requests/<path:rid>/cancel")
 def cancel(rid: str):
     with _lock:
         if _session is None:
             return _err("Сначала загрузите набор данных", 409)
         try:
+            target = request.args.get("for_request")
+            if target is not None and target not in _session.preview_cancel(rid)["newly_reserved"]:
+                return _err("Расчёт изменился. Повторите поиск варианта для заявки.", 409)
             _session.cancel(rid)
         except ActionError as e:
             return _err(str(e), e.code)
@@ -122,7 +125,18 @@ def demo_file():
     return send_from_directory(DEMO.parent, DEMO.name, as_attachment=True, download_name="demo.json")
 
 
-@app.get("/api/requests/<rid>/preview-cancel")
+@app.get("/api/requests/<path:rid>/fulfilment-options")
+def fulfilment_options(rid: str):
+    with _lock:
+        if _session is None:
+            return _err("Сначала загрузите набор данных", 409)
+        try:
+            return jsonify({"options": _session.fulfilment_options(rid)})
+        except ActionError as e:
+            return _err(str(e), e.code)
+
+
+@app.get("/api/requests/<path:rid>/preview-cancel")
 def preview_cancel(rid: str):
     with _lock:
         if _session is None:

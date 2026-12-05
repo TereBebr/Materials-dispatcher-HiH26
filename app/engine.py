@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 import time
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -238,6 +238,39 @@ class Session:
             "free_before": d["free_before"],
             "free_after": d["free_after"],
         }
+
+    def fulfilment_options(self, rid: str) -> list[dict]:
+        if rid not in self.requests:
+            raise ActionError(f"Заявка «{rid}» не найдена", 404)
+        if self.status[rid] != WAITING:
+            raise ActionError("Поиск доступен для ожидающей заявки", 409)
+
+        inv = self.inventory
+        sources = inv.sources[inv.destination(rid)]
+        missing = {}
+        for code, qty in self.requests[rid]["items"].items():
+            available = sum(inv.free[w].get(code, 0) for w in sources)
+            if qty > available:
+                missing[code] = qty - available
+
+        waiting = self._order(i for i in self.requests if self.status[i] == WAITING)
+        queue = waiting[:waiting.index(rid) + 1]
+        options = []
+        for donor, plan in inv.reservations.items():
+            reachable = [items for origin, items in plan.items() if origin in sources]
+            if any(sum(items.get(c, 0) for items in reachable) < need for c, need in missing.items()):
+                continue
+            # Только свободные остатки и записи резервов меняются при release/reserve.
+            trial = copy(inv)
+            trial.free = {w: items.copy() for w, items in inv.free.items()}
+            trial.reservations = {donor: plan}
+            trial.release(donor)
+            for candidate in queue:
+                trial.reserve(candidate, self.requests[candidate]["items"])
+            if rid in trial.reservations:
+                options.append({"request": donor, "priority": self.requests[donor]["priority"],
+                                "released": dict(self.requests[donor]["items"])})
+        return sorted(options, key=lambda o: (-o["priority"], _natural_key(o["request"])))
 
     # ---- журнал и сравнение состояний ----
     def _mark(self):

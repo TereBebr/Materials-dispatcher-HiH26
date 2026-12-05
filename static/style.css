@@ -158,6 +158,10 @@ tbody tr:last-child td { border-bottom: 0; }
 .why__heading { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; margin-bottom: 4px; }
 .why__heading b { font-family: var(--mono); }
 .why__note { color: var(--muted); font-size: 13px; }
+.option-search { margin-bottom: 12px; }
+.option-result:not(:empty) { margin-top: 8px; padding: 10px 12px; background: var(--surface); border-left: 3px solid var(--link); border-radius: 6px; }
+.option-detail { display: grid; justify-items: start; gap: 6px; }
+.option-result label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .diff { background: var(--changed-bg); border-left: 3px solid var(--changed); }
 .diff__head { margin-bottom: 7px; }
 .diff__title { font-weight: 650; }
