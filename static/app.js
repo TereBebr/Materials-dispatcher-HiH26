@@ -33,7 +33,7 @@ import { initWarehouseEditor } from "./warehouse-editor.js";
   let state = null;
   let dlgAction = null;
   const ui = { sorts: defaultSorts(), stockSort: { key: "name", dir: 1 }, expanded: new Set(), materialPanels: new Map() };
-  const multipleWarehouses = () => Object.keys(state.warehouse_config.warehouses).length > 1;
+  const multipleWarehouses = () => !state.read_only && Object.keys(state.warehouse_config.warehouses).length > 1;
   const itemText = (items) => Object.entries(items).map(([code, qty]) => `${esc(code)} × ${qty}`).join(", ");
   const paths = {
     all: "M3 4h7v7H3z M14 4h7v7h-7z M3 15h7v6H3z M14 15h7v6h-7z",
@@ -85,7 +85,7 @@ import { initWarehouseEditor } from "./warehouse-editor.js";
     showError("");
     try {
       state = await api("/api/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: text });
-      resetView(); fillMaterials(); render(); showNotice("Набор загружен");
+      resetView(); fillMaterials(); render(); showNotice(state.read_only ? "Результат открыт для просмотра" : "Набор загружен");
     } catch (e) {
       showError("Не удалось загрузить файл: " + e.message + (state ? ". Предыдущий набор сохранён." : ""));
     }
@@ -200,8 +200,8 @@ import { initWarehouseEditor } from "./warehouse-editor.js";
   function fillMaterials() {
     const sel = $("#f-material"); const cur = sel.value;
     sel.innerHTML = '<option value="">Все материалы</option>' +
-      Object.keys(state.stock).map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
-    sel.value = state.stock[cur] !== undefined ? cur : "";
+      Object.keys(state.free_stock).map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
+    sel.value = Object.hasOwn(state.free_stock, cur) ? cur : "";
   }
 
   function materialToggle(r, col, count, active) {
@@ -275,7 +275,10 @@ import { initWarehouseEditor } from "./warehouse-editor.js";
     const coverage = s.total ? Math.round(100 * s.reserved / s.total) : 0;
     $("#coverage-value").textContent = s.total ? `${coverage}%` : "—";
     $("#coverage-ring").style.setProperty("--coverage", coverage + "%");
-    $("#overview-meta").textContent = `Складов: ${Object.keys(state.warehouse_config.warehouses).length}　/　Видов материалов: ${Object.keys(state.stock).length}`;
+    $("#overview-title").textContent = state.read_only ? "Сохранённый результат" : "Обзор резервов";
+    $("#overview-meta").textContent = state.read_only
+      ? "Просмотр выгрузки. Для изменения резервов загрузите исходный набор."
+      : `Складов: ${Object.keys(state.warehouse_config.warehouses).length}　/　Видов материалов: ${Object.keys(state.stock).length}`;
     const defs = [["", "Всего заявок", s.total], ["reserved", "Обеспечены", s.reserved], ["waiting", "Ожидают", s.waiting], ["cancelled", "Отменены", s.cancelled]];
     $("#stats").innerHTML = defs.map(([k, t, v]) =>
       `<button type="button" class="stat ${k ? "stat--" + k : ""} ${cur === k ? "is-active" : ""}" data-filter="${k}" aria-pressed="${cur === k}"
@@ -285,7 +288,8 @@ import { initWarehouseEditor } from "./warehouse-editor.js";
 
   function renderRequests() {
     const hasDates = state.requests.some((r) => r.scheduledDate);
-    const cols = COLS.filter((c) => !c.optional || hasDates);
+    const cols = state.read_only ? COLS.filter(c => ["id", "status", "lack"].includes(c.key)) :
+      COLS.filter((c) => !c.optional || hasDates);
     ui.sorts = ui.sorts.filter((s) => cols.some((c) => c.key === s.key));
     if (!ui.sorts.length) ui.sorts = defaultSorts();
 
@@ -295,13 +299,14 @@ import { initWarehouseEditor } from "./warehouse-editor.js";
       const idx = i >= 0 && ui.sorts.length > 1 ? `<sup>${i + 1}</sup>` : "";
       const title = (c.title ? c.title + ". " : "") + SORT_HINT;
       return `<th scope="col"${i === 0 ? ` aria-sort="${ui.sorts[0].dir > 0 ? "ascending" : "descending"}"` : ""}><button class="th-btn" data-sort="${c.key}" title="${esc(title)}">${esc(c.label)}<span class="arr">${arrow}${idx}</span></button>${c.sub ? `<div class="th-sub">${esc(c.sub)}</div>` : ""}</th>`;
-    }).join("") + "<th></th></tr>";
+    }).join("") + (state.read_only ? "</tr>" : "<th></th></tr>");
 
     const lc = state.last_change;
     const changed = new Map((lc ? lc.changes : []).map((c) => [c.id, c]));
     const fs = $("#f-status").value, fm = $("#f-material").value;
-    const rows = state.requests.filter((r) => (!fs || r.status === fs) && (!fm || fm in r.items)).sort(compareRequests);
-    const span = cols.length + 1;
+    const rows = state.requests.filter((r) => (!fs || r.status === fs) &&
+      (!fm || Object.hasOwn(state.read_only ? r.shortages : r.items, fm))).sort(compareRequests);
+    const span = cols.length + (state.read_only ? 0 : 1);
     $("#row-count").textContent = rows.length === state.requests.length ? rows.length : `${rows.length} из ${state.requests.length}`;
 
     $("#requests tbody").innerHTML = rows.length ? rows.map((r) => {
@@ -324,7 +329,7 @@ import { initWarehouseEditor } from "./warehouse-editor.js";
         : r.status === "waiting"
           ? `<button class="link" data-why="${esc(r.id)}" aria-expanded="${open}">${open ? "Скрыть причину" : "Почему ждёт?"}</button>` : "";
       const cls = [`row--${r.status}`, ch ? "row--changed" : ""].join(" ");
-      return `<tr class="${cls}">${cells}<td>${action}</td></tr>` + materialPanel(r, active, span) +
+      return `<tr class="${cls}">${cells}${state.read_only ? "" : `<td>${action}</td>`}</tr>` + materialPanel(r, active, span) +
         (open ? `<tr class="why"><td colspan="${span}">${whyHtml(r)}</td></tr>` : "");
     }).join("") : `<tr><td colspan="${span}" class="empty-row">Нет заявок по выбранному фильтру</td></tr>`;
   }
@@ -332,32 +337,36 @@ import { initWarehouseEditor } from "./warehouse-editor.js";
   function renderStock() {
     const filter = $("#stock-warehouse");
     const selected = filter.value;
-    const warehouses = state.warehouse_config.warehouses;
+    const warehouses = state.warehouse_config?.warehouses ?? {};
     filter.innerHTML = '<option value="">Все склады</option>' + Object.keys(warehouses).map(name =>
       `<option value="${esc(name)}">${esc(name)}</option>`).join("");
     filter.hidden = !multipleWarehouses();
     filter.value = multipleWarehouses() && Object.hasOwn(warehouses, selected) ? selected : "";
     const current = filter.value;
     const free = current ? state.warehouse_free[current] : state.free_stock;
-    const total = current ? warehouses[current] : state.stock;
+    const total = (current ? warehouses[current] : state.stock) ?? {};
     const availableUnits = sum(free), totalUnits = sum(total);
-    $("#stock-available").textContent = `${availableUnits} из ${totalUnits} шт.`;
+    $("#stock-available").textContent = state.read_only ? `${availableUnits} шт.` : `${availableUnits} из ${totalUnits} шт.`;
+    $(".stock-meter").hidden = !!state.read_only;
     $(".stock-meter i").style.width = `${totalUnits ? availableUnits / totalUnits * 100 : 0}%`;
     const lc = current ? null : state.last_change;
-    const mats = Object.keys(state.stock).map(name => ({ name, free: Object.hasOwn(free, name) ? free[name] : 0,
+    const mats = Object.keys(state.free_stock).map(name => ({ name, free: Object.hasOwn(free, name) ? free[name] : 0,
       total: Object.hasOwn(total, name) ? total[name] : 0 }));
-    const ss = ui.stockSort, col = STOCK_COLS.find((c) => c.key === ss.key);
+    const stockCols = state.read_only ? STOCK_COLS.filter(c => c.key !== "load") : STOCK_COLS;
+    const ss = state.read_only && ui.stockSort.key === "load" ? { key: "name", dir: 1 } : ui.stockSort;
+    const col = stockCols.find((c) => c.key === ss.key);
     mats.sort((a, b) => {
       const va = col.get(a), vb = col.get(b);
       const r = col.natural ? natCmp(va, vb) : va - vb;
       return (r || natCmp(a.name, b.name)) * ss.dir;
     });
-    $("#stock thead").innerHTML = "<tr>" + STOCK_COLS.map((c) => {
+    $("#stock thead").innerHTML = "<tr>" + stockCols.map((c) => {
       const arrow = ss.key === c.key ? (ss.dir > 0 ? "▲" : "▼") : "";
       return `<th class="${c.num ? "num" : ""}"><button class="th-btn" data-ssort="${c.key}" title="Сортировать">${c.label}<span class="arr">${arrow}</span></button></th>`;
     }).join("") + "</tr>";
 
     $("#stock tbody").innerHTML = mats.map((m) => {
+      if (state.read_only) return `<tr><td>${esc(m.name)}</td><td class="num"><b>${m.free}</b></td></tr>`;
       const used = m.total - m.free, pct = m.total ? Math.round((used / m.total) * 100) : 0;
       const d = lc && lc.free_before && lc.free_before[m.name] !== undefined ? m.free - lc.free_before[m.name] : 0;
       const delta = d ? `<span class="delta ${d > 0 ? "delta--up" : "delta--down"}">${d > 0 ? "+" : ""}${d}</span>` : "";
@@ -392,7 +401,13 @@ import { initWarehouseEditor } from "./warehouse-editor.js";
     $("#btn-export").disabled = !has; $("#btn-new").hidden = !has; $("#btn-demo").hidden = !has;
     $("#btn-export").hidden = !has; $("#dataset-menu").hidden = !has;
     if (!has) return;
-    renderStats(); renderDiff(); renderRequests(); renderStock(); renderHistory();
+    $("#btn-warehouses").hidden = !!state.read_only;
+    $(".history-card").hidden = !!state.read_only;
+    $(".request-card h2").textContent = state.read_only ? "Заявки" : "Очередь заявок";
+    $("#f-material").options[0].textContent = state.read_only ? "Все дефициты" : "Все материалы";
+    $("#f-material").setAttribute("aria-label", state.read_only ? "Фильтр по дефицитному материалу" : "Фильтр по материалу");
+    renderStats(); renderDiff(); renderRequests(); renderStock();
+    if (!state.read_only) renderHistory();
   }
 
   // ---------- события ----------

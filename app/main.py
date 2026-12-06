@@ -5,7 +5,7 @@ import threading
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 
-from .engine import ActionError, Session, ValidationError
+from .engine import ActionError, SavedResult, Session, ValidationError
 from .warehouses import WarehouseConfigError, validate_config
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -17,11 +17,17 @@ app.json.ensure_ascii = False
 app.json.sort_keys = False
 
 _lock = threading.Lock()
-_session: Session | None = None
+_session: Session | SavedResult | None = None
 
 
 def _err(message: str, code: int = 400):
     return jsonify({"error": message}), code
+
+
+def _working_set_required():
+    if isinstance(_session, SavedResult):
+        return _err("Открыт сохранённый результат. Для расчёта загрузите исходный набор с полем stock.", 409)
+    return _err("Сначала загрузите набор данных", 409)
 
 
 def _parse_body() -> object:
@@ -49,8 +55,10 @@ def _state():
 def _load(data):
     """Подменяет сеанс только при успешной валидации - при ошибке прежний набор сохраняется."""
     global _session
-    new = Session.load(data)
-    _session = new
+    if isinstance(data, dict) and "free_stock" in data and "stock" not in data:
+        _session = SavedResult.load(data)
+    else:
+        _session = Session.load(data)
 
 
 @app.get("/api/state")
@@ -84,8 +92,8 @@ def load_demo():
 def warehouse_settings():
     global _session
     with _lock:
-        if _session is None:
-            return _err("Сначала загрузите набор данных", 409)
+        if not isinstance(_session, Session):
+            return _working_set_required()
         try:
             data = _parse_body()
             if request.path.endswith("/validate"):
@@ -99,8 +107,8 @@ def warehouse_settings():
 @app.post("/api/requests/<path:rid>/cancel")
 def cancel(rid: str):
     with _lock:
-        if _session is None:
-            return _err("Сначала загрузите набор данных", 409)
+        if not isinstance(_session, Session):
+            return _working_set_required()
         try:
             target = request.args.get("for_request")
             if target is not None and target not in _session.preview_cancel(rid)["newly_reserved"]:
@@ -128,8 +136,8 @@ def demo_file():
 @app.get("/api/requests/<path:rid>/fulfilment-options")
 def fulfilment_options(rid: str):
     with _lock:
-        if _session is None:
-            return _err("Сначала загрузите набор данных", 409)
+        if not isinstance(_session, Session):
+            return _working_set_required()
         try:
             return jsonify({"options": _session.fulfilment_options(rid)})
         except ActionError as e:
@@ -139,8 +147,8 @@ def fulfilment_options(rid: str):
 @app.get("/api/requests/<path:rid>/preview-cancel")
 def preview_cancel(rid: str):
     with _lock:
-        if _session is None:
-            return _err("Сначала загрузите набор данных", 409)
+        if not isinstance(_session, Session):
+            return _working_set_required()
         try:
             return jsonify(_session.preview_cancel(rid))
         except ActionError as e:
@@ -150,8 +158,8 @@ def preview_cancel(rid: str):
 @app.post("/api/undo")
 def undo():
     with _lock:
-        if _session is None:
-            return _err("Сначала загрузите набор данных", 409)
+        if not isinstance(_session, Session):
+            return _working_set_required()
         try:
             _session.undo()
         except ActionError as e:

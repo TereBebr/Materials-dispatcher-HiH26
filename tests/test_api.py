@@ -20,6 +20,27 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.c.post("/api/requests/R101/cancel").status_code, 200)
         self.assertEqual(self.c.get("/api/export").get_json(), load("tests/expected/expected_after_cancel_R101.json"))
 
+    def test_import_saved_results_in_either_key_order(self):
+        for name in ("expected_before_cancel.json", "expected_after_cancel_R101.json"):
+            result = load("tests/expected/" + name)
+            for payload in (result, dict(reversed(result.items()))):
+                response = self.c.post("/api/import", json=payload)
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.get_json()["read_only"])
+                self.assertEqual(self.c.get("/api/state").get_json()["requests"], result["requests"])
+                self.assertEqual(self.c.get("/api/export").get_json(), result)
+
+    def test_result_rejects_mutations_and_survives_invalid_import(self):
+        result = load("tests/expected/expected_before_cancel.json")
+        self.c.post("/api/import", json=result)
+        for url in ("/api/requests/R101/cancel", "/api/undo", "/api/warehouses"):
+            self.assertEqual(self.c.post(url).status_code, 409)
+        for invalid in ({"free_stock": {"ONT": -1}}, {"requests": [{"id": "A", "status": "other", "shortages": {}}]}):
+            self.assertEqual(self.c.post("/api/import", json=result | invalid).status_code, 400)
+        self.assertEqual(self.c.get("/api/export").get_json(), result)
+        self.assertEqual(self.c.post("/api/demo").status_code, 200)
+        self.assertEqual(self.c.post("/api/requests/R101/cancel").status_code, 200)
+
     def test_bad_import_keeps_previous_set(self):
         self.post_import((ROOT / "data/demo.json").read_bytes())
         for bad in (b"{not json", b"", '{"stock":{"A":-1},"requests":[]}'.encode()):

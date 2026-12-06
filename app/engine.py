@@ -49,35 +49,26 @@ def _natural_key(s: str):
     return [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.split(r"(\d+)", s) if p != ""]
 
 
-def validate(data: Any) -> dict:
-    """Проверяет набор и возвращает нормализованную копию. Бросает ValidationError с причиной."""
-    if not isinstance(data, dict):
-        raise ValidationError("Корень файла должен быть JSON-объектом с полями stock и requests")
-    for key in ("stock", "requests"):
-        if key not in data:
-            raise ValidationError(f"Отсутствует обязательное поле «{key}»")
-
-    stock = data["stock"]
+def _validate_stock(stock, key):
     if not isinstance(stock, dict):
-        raise ValidationError("Поле «stock» должно быть объектом вида {\"КОД\": количество}")
+        raise ValidationError(f"Поле «{key}» должно сопоставлять коды материалов с остатками")
     if len(stock) > MAX_MATERIALS:
         raise ValidationError(f"Материалов в наборе {len(stock)}, максимум {MAX_MATERIALS}")
     for code, qty in stock.items():
         if not code.strip():
-            raise ValidationError("Код материала в stock не может быть пустым")
+            raise ValidationError(f"Код материала в {key} не может быть пустым")
         if not _is_int(qty):
             raise ValidationError(f"Остаток «{code}» должен быть целым числом, получено: {qty!r}")
         if qty < 0:
             raise ValidationError(f"Остаток «{code}» отрицательный ({qty}): остатки не могут быть меньше нуля")
 
-    reqs = data["requests"]
+def _request_rows(reqs):
     if not isinstance(reqs, list):
         raise ValidationError("Поле «requests» должно быть массивом заявок")
     if len(reqs) > MAX_REQUESTS:
         raise ValidationError(f"Заявок в наборе {len(reqs)}, максимум {MAX_REQUESTS}")
 
     seen: set[str] = set()
-    out_reqs = []
     for idx, r in enumerate(reqs, 1):
         where = f"Заявка №{idx}"
         if not isinstance(r, dict):
@@ -89,6 +80,21 @@ def validate(data: Any) -> dict:
         if rid in seen:
             raise ValidationError(f"{where}: дублирующийся номер заявки")
         seen.add(rid)
+        yield rid, r
+
+
+def validate(data: Any) -> dict:
+    """Проверяет набор и возвращает нормализованную копию. Бросает ValidationError с причиной."""
+    if not isinstance(data, dict):
+        raise ValidationError("Корень файла должен быть JSON-объектом с полями stock и requests")
+    for key in ("stock", "requests"):
+        if key not in data:
+            raise ValidationError(f"Отсутствует обязательное поле «{key}»")
+    stock = data["stock"]
+    _validate_stock(stock, "stock")
+    out_reqs = []
+    for rid, r in _request_rows(data["requests"]):
+        where = f"Заявка {rid}"
         prio = r.get("priority")
         if not _is_int(prio):
             raise ValidationError(f"{where}: поле «priority» должно быть целым числом")
@@ -111,6 +117,41 @@ def validate(data: Any) -> dict:
         out_reqs.append(entry)
 
     return {"stock": dict(stock), "requests": out_reqs}
+
+
+@dataclass
+class SavedResult:
+    """Снимок выгрузки без исходных материалов и приоритетов для перерасчёта."""
+    requests: list[dict]
+    free_stock: dict
+
+    @classmethod
+    def load(cls, data):
+        stock = data["free_stock"]
+        _validate_stock(stock, "free_stock")
+        rows = []
+        for rid, row in _request_rows(data.get("requests")):
+            status, lack = row.get("status"), row.get("shortages")
+            if status not in (RESERVED, WAITING, CANCELLED):
+                raise ValidationError(f"Заявка {rid}: неизвестный статус")
+            if not isinstance(lack, dict) or len(lack) > MAX_ITEMS_PER_REQUEST:
+                raise ValidationError(f"Заявка {rid}: неверный список shortages")
+            if bool(lack) != (status == WAITING):
+                raise ValidationError(f"Заявка {rid}: дефицит не соответствует статусу")
+            for code, qty in lack.items():
+                if code not in stock or not _is_int(qty) or qty <= 0:
+                    raise ValidationError(f"Заявка {rid}: неверный материал или количество в shortages для «{code}»")
+            rows.append({"id": rid, "status": status, "shortages": dict(lack)})
+        return cls(rows, dict(stock))
+
+    def snapshot(self):
+        return {"requests": self.requests, "free_stock": self.free_stock}
+
+    def details(self):
+        summary = {RESERVED: 0, WAITING: 0, CANCELLED: 0, "total": len(self.requests)}
+        for row in self.requests:
+            summary[row["status"]] += 1
+        return {**self.snapshot(), "read_only": True, "summary": summary}
 
 
 @dataclass
